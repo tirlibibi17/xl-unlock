@@ -19,3 +19,4 @@ dist/
 *.spec
 xl_unlock_version.py
 smoketest-errors.txt
+guicheck-errors.txt

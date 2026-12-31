@@ -47,16 +47,25 @@ Name: "french"; MessagesFile: "compiler:Languages\French.isl"
 [CustomMessages]
 english.PathTask=Add xl-unlock to the Path (run "XlUnlock" from any terminal)
 french.PathTask=Ajouter xl-unlock au Path (lancer « XlUnlock » depuis un terminal)
+english.DesktopTask=Create a desktop shortcut
+french.DesktopTask=Créer un raccourci sur le bureau
+english.LaunchApp=Start xl-unlock now
+french.LaunchApp=Lancer xl-unlock maintenant
 
 [Tasks]
 Name: "addtopath"; Description: "{cm:PathTask}"
+Name: "desktopicon"; Description: "{cm:DesktopTask}"; Flags: unchecked
 
 [Files]
 Source: "..\dist\{#MyAppExe}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
 
 [Icons]
-Name: "{group}\{#MyAppName} on GitHub"; Filename: "{#MyAppUrl}"
+Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExe}"
+Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExe}"; Tasks: desktopicon
+
+[Run]
+Filename: "{app}\{#MyAppExe}"; Description: "{cm:LaunchApp}"; Flags: nowait postinstall skipifsilent
 
 [Code]
 const EnvKeyUser = 'Environment';

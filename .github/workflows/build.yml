@@ -62,26 +62,43 @@ jobs:
           }
 
       - name: Build exe
-        # Console app: no --noconsole. --collect-submodules cryptography makes
-        # sure the (Rust) backend is bundled.
+        # Windowed (--noconsole): double-clicking opens the GUI with no console.
+        # Run with arguments from a terminal and it attaches to that console.
+        # --collect-submodules cryptography bundles the (Rust) backend.
         run: >
-          pyinstaller --onefile --console --icon xl_unlock.ico --name XlUnlock
+          pyinstaller --onefile --noconsole --icon xl_unlock.ico --name XlUnlock
           --collect-submodules cryptography
           --hidden-import updater --hidden-import xl_unlock_version
-          --hidden-import xl_unlock_smoketest
+          --hidden-import xl_unlock_smoketest --hidden-import xl_unlock_gui
           xl_unlock.py
 
-      - name: Smoke-test the exe (real round trip)
+      - name: Smoke-test the exe (CLI round trip)
         shell: pwsh
         run: |
           Remove-Item smoketest-errors.txt -ErrorAction SilentlyContinue
-          & dist\XlUnlock.exe --smoketest
-          if ($LASTEXITCODE -ne 0) {
+          $p = Start-Process dist\XlUnlock.exe --smoketest -PassThru
+          $null = $p.Handle
+          if (-not $p.WaitForExit(180000)) { $p.Kill(); Write-Error "exe smoke test hung"; exit 1 }
+          if ($p.ExitCode -ne 0) {
             if (Test-Path smoketest-errors.txt) { Get-Content smoketest-errors.txt }
-            Write-Error "XlUnlock.exe --smoketest failed ($LASTEXITCODE)"; exit 1
+            Write-Error "XlUnlock.exe --smoketest failed ($($p.ExitCode))"; exit 1
           }
-          & dist\XlUnlock.exe --version
-          if ($LASTEXITCODE -ne 0) { Write-Error "XlUnlock.exe --version failed"; exit 1 }
+          $v = Start-Process dist\XlUnlock.exe --version -PassThru
+          $null = $v.Handle; $null = $v.WaitForExit(30000)
+          if ($v.ExitCode -ne 0) { Write-Error "XlUnlock.exe --version failed"; exit 1 }
+
+      - name: Open the GUI and run Unprotect through it
+        shell: pwsh
+        run: |
+          Remove-Item guicheck-errors.txt -ErrorAction SilentlyContinue
+          $p = Start-Process dist\XlUnlock.exe --guicheck -PassThru
+          $null = $p.Handle
+          if (-not $p.WaitForExit(120000)) { $p.Kill(); Write-Error "GUI check hung"; exit 1 }
+          if ($p.ExitCode -ne 0) {
+            if (Test-Path guicheck-errors.txt) { Get-Content guicheck-errors.txt }
+            Write-Error "XlUnlock.exe --guicheck failed ($($p.ExitCode))"; exit 1
+          }
+          Write-Host "GUI check passed"
 
       - name: Build installer
         shell: pwsh
@@ -116,6 +133,7 @@ jobs:
             dist/XlUnlock-Setup-*.exe
             dist/SHA256SUMS.txt
             smoketest-errors.txt
+            guicheck-errors.txt
 
       - name: Attach files to the release created on GitHub's website
         if: github.event_name == 'release'

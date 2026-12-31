@@ -25,9 +25,11 @@ $exe = Join-Path $entry.InstallLocation "XlUnlock.exe"
 if (-not (Test-Path $exe)) { throw "the exe is not at $exe" }
 if ((UserPath) -notlike "*$($entry.InstallLocation.TrimEnd('\'))*") { throw "install folder not added to Path" }
 
-# The exe actually runs and reports its version
-$reported = & $exe --version
-if ($reported -notmatch [regex]::Escape($Version)) { throw "--version said '$reported'" }
+# The exe actually runs (windowed: check the exit code, not captured output)
+$v = Start-Process $exe "--version" -PassThru
+$null = $v.Handle
+if (-not $v.WaitForExit(30000)) { $v.Kill(); throw "--version hung" }
+if ($v.ExitCode -ne 0) { throw "--version exited $($v.ExitCode)" }
 
 # An update reinstalls over the top, keeping the Path choice
 Install ""

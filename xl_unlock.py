@@ -10,6 +10,8 @@
 
   python xl_unlock.py status pricing.xlsb
 
+Run it with no arguments (or double-click XlUnlock.exe) to open the GUI instead.
+
 All three commands work the same way with an .xlsm file. The JSON file records the
 original file type, and "restore" always returns to that type.
 
@@ -1160,17 +1162,38 @@ def cmd_update(a):
     print(f"Installing xl-unlock {number}.")
 
 
-def run_smoketest():
-    import xl_unlock_smoketest
-    return xl_unlock_smoketest.run()
+def attach_console():
+    """XlUnlock.exe is built windowed (no console). When it is launched from a
+    terminal with arguments, attach to that terminal so output is visible."""
+    if sys.platform != "win32":
+        return
+    import ctypes
+    if sys.stdout is None or getattr(sys, "frozen", False):
+        if ctypes.windll.kernel32.AttachConsole(-1):
+            try:
+                sys.stdout = open("CONOUT$", "w", encoding="utf-8", buffering=1)
+                sys.stderr = open("CONOUT$", "w", encoding="utf-8", buffering=1)
+                sys.stdin = open("CONIN$", "r", encoding="utf-8")
+            except OSError:
+                pass
 
 
 def main(argv=None):
+    args = sys.argv[1:] if argv is None else argv
+    # No arguments: open the GUI (XlUnlock.exe double-clicked, or `python xl_unlock.py`).
+    if not args:
+        import xl_unlock_gui
+        return xl_unlock_gui.run_window()
+    attach_console()
+    if args == ["--smoketest"]:
+        import xl_unlock_smoketest
+        sys.exit(xl_unlock_smoketest.run())
+    if args == ["--guicheck"]:
+        import xl_unlock_gui
+        sys.exit(xl_unlock_gui.guicheck())
+
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--version", action="version", version=f"xl-unlock {__version__}")
-    ap.add_argument("--smoketest", action="store_true", help=argparse.SUPPRESS)
-    if (argv if argv is not None else sys.argv[1:]) == ["--smoketest"]:
-        sys.exit(run_smoketest())
     sub = ap.add_subparsers(dest="command", required=True)
     for name, func, text in (("unprotect", cmd_unprotect, "remove all protections and save their state"),
                              ("restore", cmd_restore, "put the original protections back"),
@@ -1188,7 +1211,7 @@ def main(argv=None):
     up = sub.add_parser("update", help="check GitHub for a newer version and install it")
     up.add_argument("-y", "--yes", action="store_true", help="install without asking")
     up.set_defaults(func=cmd_update)
-    a = ap.parse_args(argv)
+    a = ap.parse_args(args)
     try:
         a.func(a)
     except (ToolError, OSError) as e:

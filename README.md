@@ -39,7 +39,20 @@ the `update` command. Excel is needed **only** to convert between `.xlsb` and
 `.xlsm` (the `--xlsm` option); everything else is pure Python and runs on any
 platform.
 
-## Use
+## The window
+
+Run `XlUnlock` with no arguments, or double-click it, to open the window. Choose a
+workbook (or drag one onto the window), type the workbook password, and use
+**Unprotect**, **Restore** or **Status**. Restore turns on only when the matching
+`.protection.json` file sits next to the workbook, and the window warns before it
+overwrites an existing output. The same window also offers **Help > Check for
+updates**.
+
+The one exe is both the window and the command line: double-clicked it shows the
+window with no console; run from a terminal with a command below it behaves as a
+command-line tool and prints there.
+
+## Command line
 
 With the installer, run `XlUnlock` (the installer can add it to your `Path`).
 From source, run `python xl_unlock.py`. The examples use `XlUnlock`.
