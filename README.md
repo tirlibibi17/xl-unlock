@@ -21,7 +21,7 @@ ever knowing their passwords. See [how it works](#how-it-works) below.
 pip install -r requirements.txt   # just the 'cryptography' package
 ```
 
-Python 3.9 or later. Excel is needed **only** to convert between `.xlsb` and
+Python 3.10 or later. Excel is needed **only** to convert between `.xlsb` and
 `.xlsm` (the `--xlsm` option); everything else is pure Python and runs on any
 platform.
 
@@ -97,8 +97,11 @@ locations too.
 
 ## Limits
 
-- A restored file is always the original type; the tool cannot write a protected
-  `.xlsm` directly (it converts back through Excel).
+- A restored file always has the original file type.
 - Sheets added while the file is unprotected stay unprotected after a restore.
 - A digitally signed VBA project must be signed again after a restore.
 - Only agile encryption is supported, which is the default since Excel 2010.
+
+## License
+
+[MIT](LICENSE)
