@@ -1,19 +1,19 @@
 #!/usr/bin/env python3
 """Remove every protection from an encrypted .xlsb or .xlsm workbook, and put it back later.
 
-  python xlsb_protection.py unprotect pricing.xlsb
+  python xl_unlock.py unprotect pricing.xlsb
       -> pricing.unprotected.xlsb                   edit this one in Excel
       -> pricing.unprotected.xlsb.protection.json   keep it next to the file
 
-  python xlsb_protection.py restore pricing.unprotected.xlsb
+  python xl_unlock.py restore pricing.unprotected.xlsb
       -> pricing.restored.xlsb
 
-  python xlsb_protection.py status pricing.xlsb
+  python xl_unlock.py status pricing.xlsb
 
 All three commands work the same way with an .xlsm file. The JSON file records the
 original file type, and "restore" always returns to that type.
 
-  python xlsb_protection.py unprotect pricing.xlsb --xlsm
+  python xl_unlock.py unprotect pricing.xlsb --xlsm
       -> pricing.unprotected.xlsm                   converted to .xlsm for editing
 
 The input file is never modified. Requires: pip install cryptography

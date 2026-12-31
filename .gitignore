@@ -1,0 +1,13 @@
+# Workbooks: an unprotected one shows the VBA password in clear text
+*.xlsb
+*.xlsm
+*.xlsx
+*.xls
+
+# Saved protection state: holds password hashes
+*.protection.json
+
+__pycache__/
+*.pyc
+.venv/
+venv/
