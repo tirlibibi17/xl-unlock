@@ -1,1 +1,6 @@
-cryptography
+# Core: pure-Python crypto for the workbook encryption
+cryptography>=41
+
+# Shared updater, latest release (powers "xl-unlock update"):
+# https://github.com/tirlibibi17/app-updater
+app-updater @ https://github.com/tirlibibi17/app-updater/releases/latest/download/app-updater.tar.gz

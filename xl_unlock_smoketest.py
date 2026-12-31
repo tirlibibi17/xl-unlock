@@ -1,11 +1,32 @@
-"""Self-contained tests. Every fixture is generated here with throwaway passwords;
-no real workbook or password is used. Run: python test_xl_unlock.py"""
-import base64, hashlib, io, os, struct, sys, tempfile, zipfile
-from pathlib import Path
-sys.path.insert(0, str(Path(__file__).parent))
+"""
+Smoke test for xl-unlock, used by the build (and runnable by hand).
+
+    python xl_unlock.py --smoketest        or        dist\\XlUnlock.exe --smoketest
+
+It builds its own encrypted .xlsb in a temp folder (no real workbook, throwaway
+passwords), then checks a full unprotect -> restore round trip:
+  * the workbook is decrypted and every protection removed;
+  * the VBA project is unlocked and its .Protect calls are commented out;
+  * restore reproduces the original byte for byte (VBA source and lock included);
+  * a wrong workbook password is rejected.
+
+Exit code 0 = OK. Otherwise the reason is printed and written to
+smoketest-errors.txt. Needs only the 'cryptography' package.
+"""
+import base64
+import hashlib
+import io
+import os
+import struct
+import sys
+import tempfile
+import traceback
+import zipfile
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import xl_unlock as x
 
-WB_PW, SHEET_PW = "wb-secret-123", "sheet-secret-456"
+WB_PW, SHEET_PW = "wb-smoketest-pw", "sheet-smoketest-pw"
 
 
 def legacy_hash(pw):
@@ -25,6 +46,20 @@ def ws(s):
     return struct.pack("<I", len(s)) + s.encode("utf-16-le")
 
 
+def make_enc_config():
+    """A valid agile-encryption config (SHA-512, AES-256) built from scratch."""
+    p = {"algo": "sha512", "key_bits": 256, "block": 16, "salt_size": 16}
+    ksalt = os.urandom(16)
+    keys = x._password_keys(WB_PW, ksalt, 100000, "sha512", 32)
+    iv = x._fit(ksalt, 16)
+    v = os.urandom(16)
+    check = {"salt": base64.b64encode(ksalt).decode(),
+             "input": base64.b64encode(x._aes(keys(x.BLK_VERIFIER), iv, x._pad(v), True)).decode(),
+             "hash": base64.b64encode(x._aes(keys(x.BLK_VALUE), iv, x._pad(hashlib.sha512(v).digest()), True)).decode(),
+             "spin": 100000, **p}
+    return {"package": p, "key": p, "spin": 100000, "check": check, "extra": []}
+
+
 VBA_SOURCE = (
     'Attribute VB_Name = "Module1"\r\n'
     "Sub Lock()\r\n"
@@ -39,16 +74,15 @@ VBA_SOURCE = (
 
 
 def build_vba():
-    """A minimal but valid vbaProject.bin (one standard module), built from scratch."""
+    """A minimal but valid vbaProject.bin (one standard module, locked project)."""
     def drec(rid, payload):
         return struct.pack("<HI", rid, len(payload)) + payload
     name = b"Module1"
-    directory = (drec(0x0003, struct.pack("<H", 1252))      # PROJECTCODEPAGE (cp1252)
-                 + drec(0x0019, name) + drec(0x0047, name)  # MODULENAME / MODULENAMEUNICODE
-                 + drec(0x001A, name)                        # MODULESTREAMNAME
+    directory = (drec(0x0003, struct.pack("<H", 1252))
+                 + drec(0x0019, name) + drec(0x0047, name) + drec(0x001A, name)
                  + b"\x32\x00" + struct.pack("<I", len(name) * 2) + name.decode("latin-1").encode("utf-16-le")
-                 + drec(0x0031, struct.pack("<I", 0))        # MODULEOFFSET = 0
-                 + drec(0x0010, b""))                         # terminator
+                 + drec(0x0031, struct.pack("<I", 0))
+                 + drec(0x0010, b""))
     project = (
         'ID="{00000000-0000-0000-0000-000000000000}"\r\n'
         "Module=Module1\r\n"
@@ -70,22 +104,7 @@ def build_vba():
     return x.cfb_write(root)
 
 
-def make_enc_config():
-    p = {"algo": "sha512", "key_bits": 256, "block": 16, "salt_size": 16}
-    salt, ksalt = os.urandom(16), os.urandom(16)
-    keys = x._password_keys(WB_PW, ksalt, 100000, "sha512", 32)
-    iv = x._fit(ksalt, 16)
-    check = {"salt": base64.b64encode(ksalt).decode(),
-             "input": base64.b64encode(x._aes(keys(x.BLK_VERIFIER), iv, x._pad(os.urandom(16)), True)).decode(),
-             "hash": None, "spin": 100000, **p}
-    v = os.urandom(16)
-    check["input"] = base64.b64encode(x._aes(keys(x.BLK_VERIFIER), iv, x._pad(v), True)).decode()
-    check["hash"] = base64.b64encode(x._aes(keys(x.BLK_VALUE), iv, x._pad(hashlib.sha512(v).digest()), True)).decode()
-    return {"package": p, "key": p, "spin": 100000, "check": check, "extra": []}
-
-
 def build_xlsb():
-    """A minimal valid .xlsb carrying one VBA module, built from the library itself."""
     content = (b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
                b'<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
                b'<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
@@ -102,20 +121,18 @@ def build_xlsb():
                b'<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.bin"/>'
                b'<Relationship Id="rId9" Type="http://schemas.microsoft.com/office/2006/relationships/vbaProject" Target="vbaProject.bin"/>'
                b'</Relationships>')
-    # workbook.bin: BrtBeginBook .. BrtBeginBookViews(135) BrtBundleSh(156)x2 .. end
     flags = struct.pack("<16I", 1, 1, 1, *[0] * 13)
     book = rec(131, b"") + rec(128, b"")
-    book += rec(534, struct.pack("<3H", legacy_hash(SHEET_PW), 0, 1))  # structure protection, active
+    book += rec(534, struct.pack("<3H", legacy_hash(SHEET_PW), 0, 1))     # workbook structure, protected
     book += rec(135, b"")
     book += rec(156, struct.pack("<2I", 0, 1) + ws("rId1") + ws("Sheet1"))
-    book += rec(156, struct.pack("<2I", 1, 2) + ws("rId2") + ws("Caché"))  # hidden
+    book += rec(156, struct.pack("<2I", 1, 2) + ws("rId2") + ws("Cach\u00e9"))   # hidden
     book += rec(136, b"") + rec(132, b"")
 
     def sheet(code, protect):
         s = rec(129, b"") + rec(147, bytes.fromhex("c90402004000000000000" "0ffffffffffffffff")[:19].ljust(19, b"\0") + ws(code))
         s += rec(148, b"") + rec(133, b"") + rec(137, b"")
-        s += rec(0x0025, b"") + rec(0x0026, b"")  # begin/end sheetData placeholders
-        s += rec(146, b"")  # BrtEndSheetData: insertion point for protection
+        s += rec(0x0025, b"") + rec(0x0026, b"") + rec(146, b"")
         if protect:
             s += rec(535, struct.pack("<H", legacy_hash(SHEET_PW)) + flags)
         s += rec(130, b"")
@@ -131,44 +148,67 @@ def build_xlsb():
     return x.encrypt(x.close_package(infos, parts), WB_PW, make_enc_config())
 
 
-def run():
-    tmp = Path(tempfile.mkdtemp())
-    blob = build_xlsb()
-    src = tmp / "demo.xlsb"
-    src.write_bytes(blob)
-    x.main(["unprotect", str(src), "-p", WB_PW])
-    u = tmp / "demo.unprotected.xlsb"
-    assert u.read_bytes()[:8] != x.CFB_MAGIC, "still encrypted"
-    _, parts = x.open_package(u.read_bytes())
-    for name, part in x.list_sheets(parts):
-        assert not x.take_protection(parts[part], x.SHEET_TYPES)[1], name
-    assert not x.take_protection(parts["xl/workbook.bin"], x.BOOK_TYPES)[1]
-    assert not x.VbaProject(parts["xl/vbaProject.bin"]).is_locked()
-    assert x.MARK in x.VbaProject(parts["xl/vbaProject.bin"]).modules[-1][2]
+def expect(what, got, wanted=True):
+    if got != wanted:
+        raise RuntimeError(f"{what}: got {got!r}, expected {wanted!r}")
 
-    x.main(["restore", str(u), "-p", WB_PW])
-    r = tmp / "demo.restored.xlsb"
+
+def test():
+    tmp = tempfile.mkdtemp(prefix="xl-unlock-smoke-")
+    blob = build_xlsb()
+    src = os.path.join(tmp, "demo.xlsb")
+    with open(src, "wb") as f:
+        f.write(blob)
+
+    x.main(["unprotect", src, "-p", WB_PW])
+    u = os.path.join(tmp, "demo.unprotected.xlsb")
+    with open(u, "rb") as f:
+        unprotected = f.read()
+    expect("output no longer encrypted", unprotected[:8] != x.CFB_MAGIC)
+    _, parts = x.open_package(unprotected)
+    for name, part in x.list_sheets(parts):
+        expect(f"sheet {name} unprotected", x.take_protection(parts[part], x.SHEET_TYPES)[1], [])
+    expect("workbook structure unprotected", x.take_protection(parts["xl/workbook.bin"], x.BOOK_TYPES)[1], [])
+    vba = x.VbaProject(parts["xl/vbaProject.bin"])
+    expect("VBA project unlocked", vba.is_locked(), False)
+    expect("Protect calls commented out", x.MARK in vba.modules[-1][2])
+
+    x.main(["restore", u, "-p", WB_PW])
+    r = os.path.join(tmp, "demo.restored.xlsb")
+    with open(r, "rb") as f:
+        restored = f.read()
     _, a = x.open_package(x.decrypt(blob, WB_PW)[0])
-    _, b = x.open_package(x.decrypt(r.read_bytes(), WB_PW)[0])
+    _, b = x.open_package(x.decrypt(restored, WB_PW)[0])
     for n in a:
         if n != x.VBA_PART:
-            assert a[n] == b[n], "part differs: " + n
+            expect(f"part {n} identical after restore", a[n] == b[n])
     va, vb = x.VbaProject(a[x.VBA_PART]), x.VbaProject(b[x.VBA_PART])
-    assert [m[2] for m in va.modules] == [m[2] for m in vb.modules], "VBA source differs"
-    assert va.root.get("PROJECT").data == vb.root.get("PROJECT").data, "VBA lock differs"
-    # the restored sheet password is still the original one
-    d = x._ovba_decode(vb.fields()["DPB"])
-    bits = "".join(f"{q:08b}" for q in d[1:4])
-    raw = bytes(q if t == "1" else 0 for q, t in zip(d[4:28], bits))
+    expect("VBA source identical after restore", [m[2] for m in va.modules], [m[2] for m in vb.modules])
+    expect("VBA lock identical after restore", va.root.get("PROJECT").data, vb.root.get("PROJECT").data)
 
     try:
-        x.main(["restore", str(u), "-p", "wrong-password", "-f"])
-    except SystemExit as e:
-        assert "original workbook password" in str(e)
+        x.main(["restore", u, "-p", "wrong-password", "-f"])
+    except SystemExit as exc:
+        expect("wrong password rejected", "original workbook password" in str(exc))
     else:
-        raise AssertionError("wrong password was accepted")
-    print("OK")
+        raise RuntimeError("a wrong workbook password was accepted")
+
+
+def run():
+    try:
+        test()
+    except Exception:
+        report = traceback.format_exc()
+        print(report, file=sys.stderr)
+        try:
+            with open("smoketest-errors.txt", "w", encoding="utf-8") as f:
+                f.write(report)
+        except OSError:
+            pass
+        return 1
+    print("Smoke test passed")
+    return 0
 
 
 if __name__ == "__main__":
-    run()
+    sys.exit(run())

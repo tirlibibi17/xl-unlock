@@ -7,7 +7,15 @@
 # Saved protection state: holds password hashes
 *.protection.json
 
+# Build outputs and generated files
 __pycache__/
 *.pyc
 .venv/
 venv/
+.idea/
+.vscode/
+build/
+dist/
+*.spec
+xl_unlock_version.py
+smoketest-errors.txt

@@ -43,6 +43,16 @@ import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
 
+# Written by the release build (GitHub Actions). "dev" when run from source.
+try:
+    from xl_unlock_version import __version__
+except ImportError:
+    __version__ = "dev"
+
+APP_NAME = "xl-unlock"
+REPO = "tirlibibi17/xl-unlock"
+INSTALLER_NAME = "XlUnlock-Setup-{version}.exe"   # release file name
+
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
 
@@ -1103,8 +1113,64 @@ def cmd_restore(a):
         print("WARNING:", w)
 
 
+def cmd_update(a):
+    """Check GitHub for a newer release and, if the installed exe asked, install it.
+
+    Uses the shared app-updater module (the same one Toolbox uses). The portable
+    exe and a run from source open the releases page instead of self-installing."""
+    try:
+        from updater import Releases, parse_version
+    except ImportError:
+        raise ToolError("the update feature needs the app-updater package "
+                        "(pip install -r requirements.txt)")
+    releases = Releases(REPO, INSTALLER_NAME)
+    tag = releases.latest_tag()
+    if not tag:
+        print("No release found on GitHub.")
+        return
+    latest, current = parse_version(tag), parse_version(__version__)
+    number = tag.lstrip("v")
+    if current is None:
+        print(f"Latest release: {number}. This build ({__version__}) is not a released "
+              f"version, so there is nothing to update.\n{releases.page(tag)}")
+        return
+    if latest is None or latest <= current:
+        print(f"xl-unlock is up to date ({__version__}).")
+        return
+    print(f"A new version is available: {number} (you have {__version__}).")
+    missing = releases.missing_files(tag)
+    if missing:
+        print(f"Release {number} is not ready yet (missing: {', '.join(missing)}). "
+              f"Try again in a few minutes.\n{releases.page(tag)}")
+        return
+    installed = (getattr(sys, "frozen", False)
+                 and any(n.lower().startswith("unins") and n.lower().endswith(".exe")
+                         for n in os.listdir(os.path.dirname(sys.executable))))
+    if not installed:
+        print(f"Open the releases page to download it:\n{releases.page(tag)}")
+        return
+    if not a.yes and input("Download and install it now? [y/N]: ").strip().lower() not in ("y", "yes", "o", "oui"):
+        print("Nothing installed.")
+        return
+    print("Downloading...")
+    path = releases.download_installer(tag)          # verified against SHA256SUMS.txt
+    print("Starting the installer...")
+    subprocess.Popen([path, "/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-"],
+                     close_fds=True)
+    print(f"Installing xl-unlock {number}.")
+
+
+def run_smoketest():
+    import xl_unlock_smoketest
+    return xl_unlock_smoketest.run()
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--version", action="version", version=f"xl-unlock {__version__}")
+    ap.add_argument("--smoketest", action="store_true", help=argparse.SUPPRESS)
+    if (argv if argv is not None else sys.argv[1:]) == ["--smoketest"]:
+        sys.exit(run_smoketest())
     sub = ap.add_subparsers(dest="command", required=True)
     for name, func, text in (("unprotect", cmd_unprotect, "remove all protections and save their state"),
                              ("restore", cmd_restore, "put the original protections back"),
@@ -1119,6 +1185,9 @@ def main(argv=None):
         if name == "unprotect":
             p.add_argument("--xlsm", action="store_true", help="give an .xlsm for editing (needs Excel if the original is .xlsb)")
         p.set_defaults(func=func)
+    up = sub.add_parser("update", help="check GitHub for a newer version and install it")
+    up.add_argument("-y", "--yes", action="store_true", help="install without asking")
+    up.set_defaults(func=cmd_update)
     a = ap.parse_args(argv)
     try:
         a.func(a)

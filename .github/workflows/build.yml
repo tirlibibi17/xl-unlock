@@ -1,0 +1,144 @@
+name: Build exe and installer
+
+# Builds XlUnlock.exe (portable) and XlUnlock-Setup-<version>.exe (installer)
+# on every push to main and on demand.
+# Pushing a tag like v1.0.0, or publishing a release on GitHub's website,
+# attaches both files to that release.
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write  # needed to create releases and upload files to them
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # full history and tags, for the release notes
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Work out the version
+        id: version
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "release" ]; then
+            tag="${{ github.event.release.tag_name }}"
+          elif [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            tag="${{ github.ref_name }}"
+          else
+            tag="0.0.${{ github.run_number }}"
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "number=${tag#v}" >> "$GITHUB_OUTPUT"
+          # Read by the app (--version and the update check)
+          echo "__version__ = \"${tag#v}\"" > xl_unlock_version.py
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+
+      - name: Check the script
+        run: python -m py_compile xl_unlock.py xl_unlock_smoketest.py
+
+      - name: Smoke-test the script (real round trip)
+        shell: pwsh
+        run: |
+          python xl_unlock.py --smoketest
+          if ($LASTEXITCODE -ne 0) {
+            if (Test-Path smoketest-errors.txt) { Get-Content smoketest-errors.txt }
+            Write-Error "xl_unlock.py --smoketest failed ($LASTEXITCODE)"; exit 1
+          }
+
+      - name: Build exe
+        # Console app: no --noconsole. --collect-submodules cryptography makes
+        # sure the (Rust) backend is bundled.
+        run: >
+          pyinstaller --onefile --console --icon xl_unlock.ico --name XlUnlock
+          --collect-submodules cryptography
+          --hidden-import updater --hidden-import xl_unlock_version
+          --hidden-import xl_unlock_smoketest
+          xl_unlock.py
+
+      - name: Smoke-test the exe (real round trip)
+        shell: pwsh
+        run: |
+          Remove-Item smoketest-errors.txt -ErrorAction SilentlyContinue
+          & dist\XlUnlock.exe --smoketest
+          if ($LASTEXITCODE -ne 0) {
+            if (Test-Path smoketest-errors.txt) { Get-Content smoketest-errors.txt }
+            Write-Error "XlUnlock.exe --smoketest failed ($LASTEXITCODE)"; exit 1
+          }
+          & dist\XlUnlock.exe --version
+          if ($LASTEXITCODE -ne 0) { Write-Error "XlUnlock.exe --version failed"; exit 1 }
+
+      - name: Build installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          & $iscc "/DMyAppVersion=${{ steps.version.outputs.number }}" installer\xl_unlock.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Test the installer
+        shell: pwsh
+        run: tests\installer.ps1 ${{ steps.version.outputs.number }}
+
+      - name: Checksums
+        # updater.py checks the downloaded installer against this file
+        shell: pwsh
+        run: |
+          Get-ChildItem dist\XlUnlock.exe, dist\XlUnlock-Setup-*.exe | ForEach-Object {
+            "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)"
+          } | Set-Content -Encoding ascii dist\SHA256SUMS.txt
+          Get-Content dist\SHA256SUMS.txt
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: XlUnlock-${{ steps.version.outputs.number }}
+          if-no-files-found: ignore
+          path: |
+            dist/XlUnlock.exe
+            dist/XlUnlock-Setup-*.exe
+            dist/SHA256SUMS.txt
+            smoketest-errors.txt
+
+      - name: Attach files to the release created on GitHub's website
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: gh release upload "${{ steps.version.outputs.tag }}" dist/XlUnlock.exe dist/XlUnlock-Setup-*.exe dist/SHA256SUMS.txt --clobber
+
+      - name: Publish release for a pushed tag
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        # Publishing a release on GitHub's website also creates its tag, which
+        # starts this run too: the "release" run attaches the files, so skip.
+        run: |
+          tag="${{ steps.version.outputs.tag }}"
+          if gh release view "$tag" > /dev/null 2>&1; then
+            echo "Release $tag already exists (published on GitHub's website); the release run attaches the files."
+          else
+            # Notes from the git history (a release created here does not start
+            # the "Release notes" workflow, so they are written now)
+            updater=$(python -c "from importlib.metadata import version; print(version('app-updater'))")
+            python tools/release_notes.py "$tag" --updater "$updater" > release-notes.md
+            gh release create "$tag" dist/XlUnlock.exe dist/XlUnlock-Setup-*.exe dist/SHA256SUMS.txt --title "xl-unlock $tag" --notes-file release-notes.md
+          fi
