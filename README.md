@@ -14,7 +14,7 @@ unchanged, so the same passwords work again after a restore.
 The [Releases](../../releases) page has two files. Neither needs Python.
 
 - **XlUnlock-Setup-x.y.z.exe**: the installer. It installs for the current user
-  without admin rights, can add `xl-unlock` to your `Path`, and has an
+  without admin rights, can add `XlUnlock` to your `Path`, and has an
   uninstaller.
 - **XlUnlock.exe**: the portable version. Just run it from a terminal.
 
@@ -41,13 +41,13 @@ platform.
 
 ## Use
 
-With the installer, run `xl-unlock` (the installer can add it to your `Path`).
-From source, run `python xl_unlock.py`. The examples use `xl-unlock`.
+With the installer, run `XlUnlock` (the installer can add it to your `Path`).
+From source, run `python xl_unlock.py`. The examples use `XlUnlock`.
 
 ```
-xl-unlock unprotect workbook.xlsb      # asks for the workbook password
-xl-unlock restore   workbook.unprotected.xlsb
-xl-unlock status    workbook.xlsb
+XlUnlock unprotect workbook.xlsb      # asks for the workbook password
+XlUnlock restore   workbook.unprotected.xlsb
+XlUnlock status    workbook.xlsb
 ```
 
 `unprotect` writes two files and never touches the original:
@@ -67,8 +67,8 @@ off and the tool asks without echoing it.
 ### Converting to .xlsm
 
 ```
-xl-unlock unprotect workbook.xlsb --xlsm   # -> workbook.unprotected.xlsm
-xl-unlock restore   workbook.unprotected.xlsm
+XlUnlock unprotect workbook.xlsb --xlsm   # -> workbook.unprotected.xlsm
+XlUnlock restore   workbook.unprotected.xlsm
 ```
 
 The original type is stored in the JSON, and `restore` always returns to it. An
@@ -80,12 +80,12 @@ between the two formats uses the installed Excel and so needs Windows with Excel
 The installed version can update itself:
 
 ```
-xl-unlock update
+XlUnlock update
 ```
 
 It checks GitHub for a newer release, and, for the installed version, downloads
 the installer (checked against `SHA256SUMS.txt`) and runs it. The portable
-version and a run from source open the releases page instead. The update check
+version and a run from source show the link to the releases page instead. The update check
 comes from [app-updater](https://github.com/tirlibibi17/app-updater), shared
 with the other tools. On the PCs that run
 [Toolbox](https://github.com/tirlibibi17/toolbox), xl-unlock also appears there

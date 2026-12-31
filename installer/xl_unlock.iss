@@ -1,4 +1,4 @@
-; Inno Setup 6 script for xl-unlock.
+﻿; Inno Setup 6 script for xl-unlock.
 ; Built by GitHub Actions:  iscc /DMyAppVersion=1.2.3 installer\xl_unlock.iss
 ; Expects dist\XlUnlock.exe (PyInstaller output) and xl_unlock.ico.
 
@@ -45,8 +45,8 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "french"; MessagesFile: "compiler:Languages\French.isl"
 
 [CustomMessages]
-english.PathTask=Add xl-unlock to the Path (run "xl-unlock" from any terminal)
-french.PathTask=Ajouter xl-unlock au Path (lancer « xl-unlock » depuis un terminal)
+english.PathTask=Add xl-unlock to the Path (run "XlUnlock" from any terminal)
+french.PathTask=Ajouter xl-unlock au Path (lancer « XlUnlock » depuis un terminal)
 
 [Tasks]
 Name: "addtopath"; Description: "{cm:PathTask}"

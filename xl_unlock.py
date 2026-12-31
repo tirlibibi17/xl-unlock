@@ -1117,7 +1117,7 @@ def cmd_update(a):
     """Check GitHub for a newer release and, if the installed exe asked, install it.
 
     Uses the shared app-updater module (the same one Toolbox uses). The portable
-    exe and a run from source open the releases page instead of self-installing."""
+    exe and a run from source show the releases page address instead of self-installing."""
     try:
         from updater import Releases, parse_version
     except ImportError:
