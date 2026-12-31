@@ -313,8 +313,12 @@ def run_window(initial=None, smoke=None):
                           UPDATE_STATE_PATH, lambda: root.after(0, root.destroy))
         help_menu.add_command(label=f"Check for updates...  ({core.__version__})",
                               command=updater.check_in_background)
-        if smoke is None:
-            updater.start_daily_check(on_start=True)
+        # One-shot check on launch, only for the installed exe. Not a perpetual
+        # daily loop: that leaves a daemon thread asleep in time.sleep(), which
+        # crashes the interpreter on shutdown with Python 3.15. xl-unlock is a
+        # tool you open briefly, so a check per launch is enough.
+        if smoke is None and updater.is_installed():
+            updater.check_in_background(manual=False)
     help_menu.add_command(label="xl-unlock on GitHub",
                           command=lambda: webbrowser.open(f"https://github.com/{core.REPO}"))
 
