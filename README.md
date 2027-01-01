@@ -146,7 +146,9 @@ locations too.
 - A restored file always has the original file type.
 - Sheets added while the file is unprotected stay unprotected after a restore.
 - A digitally signed VBA project must be signed again after a restore.
-- Only agile encryption is supported, which is the default since Excel 2010.
+- Two encryption formats are supported: agile (the default since Excel 2010) and
+  the older Standard AES (Excel 2007, version x.2). RC4 encryption is not supported.
+  Restore keeps whichever format the file used.
 
 ## Build and release
 

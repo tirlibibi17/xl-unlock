@@ -18,6 +18,7 @@ original file type, and "restore" always returns to that type.
   python xl_unlock.py unprotect pricing.xlsb --xlsm
       -> pricing.unprotected.xlsm                   converted to .xlsm for editing
 
+Handles agile encryption (Excel 2010+) and the older Standard AES (Excel 2007).
 The input file is never modified. Requires: pip install cryptography
 Excel (on Windows) is needed only to convert between .xlsb and .xlsm.
 
@@ -312,15 +313,121 @@ def _params(el):
             "block": int(el.get("blockSize")), "salt_size": int(el.get("saltSize"))}
 
 
+def _dump_extra(root):
+    def dump(node):
+        d = {"name": node.name}
+        if node.kids is None:
+            d["data"] = base64.b64encode(node.data).decode()
+        else:
+            d["kids"] = [dump(c) for c in node.kids]
+        return d
+    return [dump(n) for n in root.kids if n.name not in ("EncryptionInfo", "EncryptedPackage")]
+
+
+def _rebuild_root(extra, info, package):
+    def load(d):
+        if "data" in d:
+            return Node(d["name"], data=base64.b64decode(d["data"]))
+        return Node(d["name"], kids=[load(c) for c in d["kids"]])
+    root = Node("Root Entry", kids=[load(d) for d in extra])
+    root.kids.append(Node("EncryptionInfo", data=info))
+    root.kids.append(Node("EncryptedPackage", data=package))
+    return cfb_write(root)
+
+
+# ------------------------------------------------- MS-OFFCRYPTO Standard (v x.2)
+# The older encryption (Excel 2007): AES in ECB mode, SHA-1 key derivation, a
+# binary EncryptionInfo. A re-saved 2007 file keeps it. RC4 is not supported.
+
+STD_ITER = 50000
+ALG_BY_BITS = {128: 0x660E, 192: 0x660F, 256: 0x6610}
+DEFAULT_CSP = "Microsoft Enhanced RSA and AES Cryptographic Provider"
+
+
+def _aes_ecb(key, data, encrypt):
+    c = Cipher(algorithms.AES(key), modes.ECB())
+    op = c.encryptor() if encrypt else c.decryptor()
+    return op.update(data) + op.finalize()
+
+
+def _standard_key(password, salt, key_bytes, block_index=0):
+    h = hashlib.sha1(salt + password.encode("utf-16-le")).digest()
+    for i in range(STD_ITER):
+        h = hashlib.sha1(struct.pack("<I", i) + h).digest()
+    h = hashlib.sha1(h + struct.pack("<I", block_index)).digest()
+
+    def block(pad):
+        buf = bytearray([pad]) * 64
+        for i, c in enumerate(h):
+            buf[i] ^= c
+        return hashlib.sha1(bytes(buf)).digest()
+    return (block(0x36) + block(0x5C))[:key_bytes]
+
+
+def _decrypt_standard(root, info, password):
+    major, minor, flags = struct.unpack_from("<HHI", info)
+    header_size, = struct.unpack_from("<I", info, 8)
+    (h_flags, _extra, alg_id, alg_id_hash, key_bits,
+     provider_type, _r1, _r2) = struct.unpack_from("<8I", info, 12)
+    csp = info[12 + 32:12 + header_size].decode("utf-16-le", "replace").rstrip("\x00")
+    if not (flags & 0x20) and not (h_flags & 0x20):
+        raise ToolError("Unsupported Standard encryption: this file uses RC4, not AES")
+    key_bits = key_bits or 128
+    pos = 12 + header_size
+    salt_size, = struct.unpack_from("<I", info, pos)
+    salt = info[pos + 4:pos + 4 + salt_size]
+    enc_verifier = info[pos + 4 + salt_size:pos + 4 + salt_size + 16]
+    vhash_size, = struct.unpack_from("<I", info, pos + 4 + salt_size + 16)
+    enc_vhash = info[pos + 4 + salt_size + 20:pos + 4 + salt_size + 20 + 32]
+    key = _standard_key(password, salt, key_bits // 8)
+    verifier = _aes_ecb(key, enc_verifier, False)
+    if hashlib.sha1(verifier).digest() != _aes_ecb(key, enc_vhash, False)[:20]:
+        raise ToolError("Wrong workbook password")
+    package = root.get("EncryptedPackage").data
+    size, = struct.unpack_from("<Q", package)
+    body = package[8:]
+    plain = _aes_ecb(key, body[:len(body) // 16 * 16], False)[:size]
+    b = lambda raw: base64.b64encode(raw).decode()
+    std = {"major": major, "minor": minor, "flags": flags, "alg_id_hash": alg_id_hash or 0x8004,
+           "key_bits": key_bits, "provider_type": provider_type or 0x18, "csp": csp or DEFAULT_CSP,
+           "salt_size": salt_size, "vhash_size": vhash_size}
+    check = {"kind": "standard", "salt": b(salt), "verifier": b(enc_verifier),
+             "vhash": b(enc_vhash), "key_bits": key_bits}
+    return plain, {"kind": "standard", "standard": std, "check": check, "extra": _dump_extra(root)}
+
+
+def _encrypt_standard(plain, password, cfg):
+    std = cfg["standard"]
+    key_bits = std.get("key_bits") or 128
+    salt = os.urandom(std.get("salt_size") or 16)
+    key = _standard_key(password, salt, key_bits // 8)
+    verifier = os.urandom(16)
+    enc_verifier = _aes_ecb(key, verifier, True)
+    enc_vhash = _aes_ecb(key, hashlib.sha1(verifier).digest().ljust(32, b"\0"), True)
+    package = struct.pack("<Q", len(plain)) + _aes_ecb(key, _pad(plain), True)
+    header = struct.pack("<8I", std.get("flags", 0x24), 0, ALG_BY_BITS[key_bits],
+                         std.get("alg_id_hash") or 0x8004, key_bits,
+                         std.get("provider_type") or 0x18, 0, 0)
+    header += (std.get("csp") or DEFAULT_CSP).encode("utf-16-le") + b"\x00\x00"
+    verifier_blob = (struct.pack("<I", len(salt)) + salt + enc_verifier
+                     + struct.pack("<I", std.get("vhash_size") or 20) + enc_vhash)
+    info = (struct.pack("<HHI", std.get("major", 4), std.get("minor", 2), std.get("flags", 0x24))
+            + struct.pack("<I", len(header)) + header + verifier_blob)
+    return _rebuild_root(cfg["extra"], info, package)
+
+
 def decrypt(blob, password):
     """Return (package bytes, encryption settings needed to encrypt again)."""
     root = cfb_read(blob)
     if root.find("EncryptionInfo") is None:
         raise ToolError("This is an old binary .xls file or another OLE document, not an encrypted workbook")
     info = root.get("EncryptionInfo").data
-    if struct.unpack_from("<HH", info) != (4, 4):
-        raise ToolError("Unsupported encryption version %d.%d (only agile 4.4, the Excel 2010+ default, is supported)"
-                        % struct.unpack_from("<HH", info))
+    major, minor = struct.unpack_from("<HH", info)
+    if minor == 2 and major in (2, 3, 4):
+        return _decrypt_standard(root, info, password)
+    if (major, minor) != (4, 4):
+        raise ToolError("Unsupported encryption version %d.%d (supported: agile 4.4, the Excel 2010+ "
+                        "default, and Standard x.2 AES from Excel 2007)" % (major, minor))
     xml = ET.fromstring(info[8:].rstrip(b"\0"))
     kd, di = xml.find(f"{{{NS_E}}}keyData"), xml.find(f"{{{NS_E}}}dataIntegrity")
     ek = xml.find(f".//{{{NS_P}}}encryptedKey")
@@ -357,13 +464,15 @@ def decrypt(blob, password):
             d["kids"] = [dump(c) for c in node.kids]
         return d
     extra = [dump(n) for n in root.kids if n.name not in ("EncryptionInfo", "EncryptedPackage")]
-    check = {"salt": ek.get("saltValue"), "input": ek.get("encryptedVerifierHashInput"),
+    check = {"kind": "agile", "salt": ek.get("saltValue"), "input": ek.get("encryptedVerifierHashInput"),
              "hash": ek.get("encryptedVerifierHashValue"), "spin": spin, **k}
-    return plain, {"package": p, "key": k, "spin": spin, "check": check, "extra": extra}
+    return plain, {"kind": "agile", "package": p, "key": k, "spin": spin, "check": check, "extra": extra}
 
 
 def encrypt(plain, password, cfg):
     """Encrypt with the original algorithms and fresh random salts."""
+    if cfg.get("kind") == "standard":
+        return _encrypt_standard(plain, password, cfg)
     p, k, spin = cfg["package"], cfg["key"], cfg["spin"]
     salt, ksalt = os.urandom(p["salt_size"]), os.urandom(k["salt_size"])
     key = os.urandom(p["key_bits"] // 8)
@@ -408,6 +517,11 @@ def encrypt(plain, password, cfg):
 
 
 def password_matches(password, check):
+    if check.get("kind") == "standard":
+        d = {k: base64.b64decode(check[k]) for k in ("salt", "verifier", "vhash")}
+        key = _standard_key(password, d["salt"], check["key_bits"] // 8)
+        verifier = _aes_ecb(key, d["verifier"], False)
+        return hashlib.sha1(verifier).digest() == _aes_ecb(key, d["vhash"], False)[:20]
     d = {k: base64.b64decode(check[k]) for k in ("salt", "input", "hash")}
     keys = _password_keys(password, d["salt"], check["spin"], check["algo"], check["key_bits"] // 8)
     iv = _fit(d["salt"], check["block"])

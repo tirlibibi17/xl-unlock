@@ -186,6 +186,28 @@ def test():
     expect("VBA source identical after restore", [m[2] for m in va.modules], [m[2] for m in vb.modules])
     expect("VBA lock identical after restore", va.root.get("PROJECT").data, vb.root.get("PROJECT").data)
 
+    # Standard (v4.2) encryption: AES-ECB, the older Excel 2007 format. Build a
+    # 4.2 file from the same plaintext and check a full round trip.
+    plain, agile = x.decrypt(blob, WB_PW)
+    std_cfg = {"kind": "standard", "extra": agile["extra"],
+               "standard": {"major": 4, "minor": 2, "flags": 0x24, "alg_id_hash": 0x8004,
+                            "key_bits": 128, "provider_type": 0x18, "csp": x.DEFAULT_CSP,
+                            "salt_size": 16, "vhash_size": 20}}
+    std_blob = x.encrypt(plain, WB_PW, std_cfg)
+    expect("4.2 file reports version 4.2",
+           x.struct.unpack_from("<HH", x.cfb_read(std_blob).get("EncryptionInfo").data), (4, 2))
+    back, cfg2 = x.decrypt(std_blob, WB_PW)
+    expect("4.2 round trip", back, plain)
+    expect("4.2 recognised as standard", cfg2["kind"], "standard")
+    expect("4.2 password check", x.password_matches(WB_PW, cfg2["check"]))
+    expect("4.2 wrong password rejected", x.password_matches("nope", cfg2["check"]), False)
+    try:
+        x.decrypt(std_blob, "nope")
+    except x.ToolError as exc:
+        expect("4.2 wrong password raises", "Wrong workbook password" in str(exc))
+    else:
+        raise RuntimeError("a wrong password was accepted for the 4.2 file")
+
     try:
         x.main(["restore", u, "-p", "wrong-password", "-f"])
     except SystemExit as exc:
