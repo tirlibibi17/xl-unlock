@@ -79,6 +79,11 @@ def run_operation(op, file, password, force, xlsm):
 # Reuses the native approach from Who Locks: no extra dependency. No-op elsewhere.
 
 def _install_drop_handler(root, on_drop):
+    """Call on_drop(paths) when files are dropped on the window.
+
+    on_drop runs inside Windows' message handling: it must not call Tk, not even
+    root.after(), or Python aborts (PyEval_RestoreThread: the GIL is released).
+    Keep the returned object as long as the window exists."""
     if sys.platform != "win32":
         return None
     import ctypes
@@ -220,9 +225,8 @@ def run_window(initial=None, smoke=None):
             set_path(chosen)
 
     def on_drop(paths):
-        files = [p for p in paths if os.path.isfile(p)]
-        if files:
-            root.after(0, lambda: set_path(files[0]))
+        # Runs inside Windows' message handling: no Tk here, poll() does the rest
+        results.put(("drop", paths))
 
     browse_btn.configure(command=browse)
 
@@ -274,7 +278,11 @@ def run_window(initial=None, smoke=None):
         try:
             while True:
                 item = results.get_nowait()
-                if item[0] == "ask":
+                if item[0] == "drop":
+                    files = [p for p in item[1] if os.path.isfile(p)]
+                    if files:
+                        set_path(files[0])
+                elif item[0] == "ask":
                     _, message, answer, event = item
                     answer["ok"] = messagebox.askyesno(
                         "Overwrite?", message + "\n\nOverwrite it?")
@@ -313,10 +321,8 @@ def run_window(initial=None, smoke=None):
                           UPDATE_STATE_PATH, lambda: root.after(0, root.destroy))
         help_menu.add_command(label=f"Check for updates...  ({core.__version__})",
                               command=updater.check_in_background)
-        # One-shot check on launch, only for the installed exe. Not a perpetual
-        # daily loop: that leaves a daemon thread asleep in time.sleep(), which
-        # crashes the interpreter on shutdown with Python 3.15. xl-unlock is a
-        # tool you open briefly, so a check per launch is enough.
+        # One-shot check on launch, only for the installed exe: xl-unlock is a
+        # tool you open briefly, so it doesn't need the daily check.
         if smoke is None and updater.is_installed():
             updater.check_in_background(manual=False)
     help_menu.add_command(label="xl-unlock on GitHub",
@@ -334,6 +340,26 @@ def run_window(initial=None, smoke=None):
 
 
 # ----------------------------------------------------------------- CI self-check
+
+def _drop_file(root, path):
+    """Send the window the same message as Explorer when a file is dropped on it."""
+    import ctypes
+    import struct
+    from ctypes import wintypes
+    kernel32, user32 = ctypes.WinDLL("kernel32"), ctypes.WinDLL("user32")
+    kernel32.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
+    kernel32.GlobalAlloc.restype = ctypes.c_void_p
+    kernel32.GlobalLock.argtypes = kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
+    kernel32.GlobalLock.restype = ctypes.c_void_p
+    user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, ctypes.c_void_p, ctypes.c_void_p]
+    # DROPFILES: offset of the names, point (x, y), non-client area, Unicode names
+    data = struct.pack("<IiiII", 20, 0, 0, 0, 1) + (path + "\0\0").encode("utf-16-le")
+    handle = kernel32.GlobalAlloc(0x42, len(data))          # moveable, zeroed
+    ctypes.memmove(kernel32.GlobalLock(handle), data, len(data))
+    kernel32.GlobalUnlock(handle)
+    if not user32.PostMessageW(int(root.wm_frame(), 16), 0x0233, handle, None):
+        raise OSError("could not post WM_DROPFILES")
+
 
 def guicheck():
     """Open the real window and drive an Unprotect through it (used by the build).
@@ -364,8 +390,23 @@ def guicheck():
             print(message, file=sys.stderr)
             root.destroy()
 
+        def drop(n=0):
+            # Several times: a mistake in the drop handler doesn't crash every time
+            if n == 5:
+                return begin()
+            ctx["path_var"].set("")
+            _drop_file(root, src)
+            dropped(n)
+
+        def dropped(n, tries=0):
+            if ctx["path_var"].get() == os.path.normpath(src):
+                drop(n + 1)
+            elif tries > 100:                   # ~10 s
+                fail("the dropped file did not reach the window")
+            else:
+                root.after(100, lambda: dropped(n, tries + 1))
+
         def begin():
-            ctx["path_var"].set(src)
             ctx["pw_var"].set(smoke.WB_PW)
             ctx["start"]("unprotect")
             wait()
@@ -382,7 +423,7 @@ def guicheck():
             else:
                 root.after(100, lambda: wait(n + 1))
 
-        root.after(300, begin)
+        root.after(300, drop)
 
     try:
         run_window(smoke=driver)
